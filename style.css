@@ -25,6 +25,12 @@ button, input, select { font: inherit; color: inherit; }
 header { position: sticky; top: 0; z-index: 5; display: flex; align-items: center; gap: 16px; flex-wrap: wrap;
   padding: 10px 16px; background: color-mix(in srgb, var(--bg) 88%, transparent); backdrop-filter: blur(8px); border-bottom: 1px solid var(--line); }
 .brand { font-weight: 700; letter-spacing: -.01em; }
+/* dataset switcher, shared by the YAM hub, ABC and WEB explorers */
+.datasets { display: flex; align-items: center; gap: 2px; padding: 2px; border-radius: 999px; background: var(--panel); border: 1px solid var(--line); }
+.datasets a { padding: 3px 11px; border-radius: 999px; color: var(--muted); font-weight: 600; font-size: 13px; }
+.datasets a:hover { color: var(--text); }
+.datasets a.on { background: var(--text); color: var(--bg); }
+.datasets a.hub { color: var(--accent); }
 #splits { display: flex; gap: 4px; flex-wrap: wrap; }
 #splits a { padding: 4px 10px; border-radius: 999px; color: var(--muted); }
 #splits a.active { background: var(--text); color: var(--bg); }
