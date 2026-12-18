@@ -212,7 +212,11 @@ function lazyThumb(el, episodeOrResolver) {
 }
 
 // ---------- data model ----------
-const state = { splits: null, data: {}, view: ls.get('view') || 'grid', sort: ls.get('sort') || 'hours', dir: -1 };
+const state = { splits: null, data: {}, view: ls.get('view') || 'grid', sort: ls.get('sort') || 'hours', dir: -1, cat: ls.get('cat') || '' };
+
+// Task -> primitive category (the 7 categories of the ABC-130K paper, Appendix A), assigned by task name.
+let catsP = null;
+const loadCats = () => catsP ??= fetch('categories.json?v=1').then(r => r.ok ? r.json() : null).catch(() => null);
 
 // Precomputed by tools/build_index.py: per-split task stats, so the overview needs no HF listing.
 let summaryP = null;
@@ -228,17 +232,19 @@ async function loadSplits() {
 
 async function loadSplit(split) {
   if (state.data[split]) return state.data[split];
+  const cats = await loadCats();
+  const tag = d => { for (const t of d.tasks) t.cat = cats?.tasks[t.name] ?? null; d.cats = cats?.order ?? []; return d; };
   const sum = (await loadSummary())?.splits[split];
   if (sum) {
     const tasks = Object.entries(sum).map(([name, s]) => ({ name, episodes: s.episodes, annotated: s.annotated, hours: s.hours, operators: s.operators, first: s.first, last: s.last, cover: s.cover }));
-    return state.data[split] = { split, tasks, total: null, report: true };
+    return state.data[split] = tag({ split, tasks, total: null, report: true });
   }
   const [dirs, rep] = await Promise.all([listDir('data/' + split), report(split)]);
   const tasks = dirs.filter(d => d.dir).map(d => {
     const s = rep?.tasks.get(norm(d.name));
     return { name: d.name, episodes: s?.episodes ?? null, annotated: s?.annotated ?? null, hours: s?.hours ?? null };
   });
-  state.data[split] = { split, tasks, total: rep?.total, report: !!rep };
+  state.data[split] = tag({ split, tasks, total: rep?.total, report: !!rep });
   return state.data[split];
 }
 
@@ -279,12 +285,16 @@ function renderNav(active, users = false) {
     + `<span class="modes"><a href="#/${esc(active)}" class="${users ? '' : 'on'}">tasks</a><a href="#/users/${esc(active)}" class="${users ? 'on' : ''}">users</a></span>`;
 }
 
+const catOn = data => state.cat && data.tasks.some(t => t.cat === state.cat);
+const inCat = data => catOn(data) ? data.tasks.filter(t => t.cat === state.cat) : data.tasks;
+
 function renderStats(data) {
-  const t = data.tasks;
+  const t = inCat(data);
+  const total = catOn(data) ? null : data.total;
   const sum = k => t.reduce((a, x) => a + (x[k] || 0), 0);
-  const episodes = data.total?.episodes ?? sum('episodes');
-  const hours = data.total?.hours ?? (data.report ? sum('hours') : null);
-  const annotated = data.total?.annotated ?? (data.report ? sum('annotated') : null);
+  const episodes = total?.episodes ?? sum('episodes');
+  const hours = total?.hours ?? (data.report ? sum('hours') : null);
+  const annotated = total?.annotated ?? (data.report ? sum('annotated') : null);
   const cells = [
     ['tasks', fmt(t.length)],
     ['episodes', fmt(episodes) + (!data.report && t.some(x => x.episodes == null) ? '…' : '')],
@@ -293,20 +303,37 @@ function renderStats(data) {
     ['min / ep', hours == null || !episodes ? '–' : (hours * 60 / episodes).toFixed(2)],
   ];
   $('stats').innerHTML = cells.map(([k, v]) => `<div><b>${v}</b><span>${k}</span></div>`).join('');
+  renderCats(data);
+}
+
+// Category chips: one per paper category, with this split's task count and hours; click to filter.
+function renderCats(data) {
+  const box = $('cats');
+  const known = data.tasks.filter(t => t.cat);
+  if (!known.length) { box.innerHTML = ''; box.classList.add('hidden'); return; }
+  box.classList.remove('hidden');
+  const h = L => L.reduce((a, t) => a + (t.hours || 0), 0);
+  const chip = (key, name, L) => `<button data-cat="${esc(key)}" class="${(catOn(data) ? state.cat : '') === key ? 'on' : ''}"><b>${esc(name)}</b><span>${fmt(L.length)} tasks${data.report ? ` · ${Math.round(h(L)).toLocaleString('en-US')} h` : ''}</span></button>`;
+  box.innerHTML = chip('', 'All', data.tasks)
+    + data.cats.map(c => [c, known.filter(t => t.cat === c)]).filter(([, L]) => L.length).map(([c, L]) => chip(c, c, L)).join('');
+  box.querySelectorAll('button').forEach(b => b.onclick = () => {
+    state.cat = b.dataset.cat; ls.set('cat', state.cat);
+    renderStats(data); renderTasks(data);
+  });
 }
 
 const avg = t => t.hours != null && t.episodes ? t.hours * 60 / t.episodes : null;
 const SORTS = {
   name: t => t.name, episodes: t => t.episodes ?? -1, hours: t => t.hours ?? -1,
   annotated: t => t.episodes ? (t.annotated ?? -1) / t.episodes : -1, avg: t => avg(t) ?? -1,
-  operators: t => t.operators ?? -1, last: t => t.last ?? -1,
+  operators: t => t.operators ?? -1, last: t => t.last ?? -1, cat: t => t.cat ?? '~',
 };
 
 function sortedTasks(data) {
   const q = norm($('search').value);
   const key = SORTS[state.sort] || SORTS.hours;
-  const dir = state.sort === 'name' ? -state.dir : state.dir;
-  return data.tasks.filter(t => !q || t.name.includes(q))
+  const dir = state.sort === 'name' || state.sort === 'cat' ? -state.dir : state.dir;
+  return inCat(data).filter(t => !q || t.name.includes(q))
     .sort((a, b) => { const x = key(a), y = key(b); return (x < y ? -1 : x > y ? 1 : 0) * dir; });
 }
 
@@ -316,13 +343,13 @@ function renderTasks(data) {
   box.className = state.view;
   if (state.view === 'table') {
     const th = (k, l) => `<th data-sort="${k}" class="${state.sort === k ? 'on' : ''}">${l}</th>`;
-    box.innerHTML = `<table><thead><tr><th></th>${th('name', 'task')}${th('episodes', 'episodes')}${th('annotated', 'annotated')}${th('hours', 'hours')}${th('avg', 'min/ep')}${th('operators', 'users')}<th>recorded</th></tr></thead><tbody>${rows.map(t =>
-      `<tr data-task="${esc(t.name)}"><td class="thumb"><img alt=""></td><td>${esc(label(t.name))}</td><td data-count="${esc(t.name)}">${fmt(t.episodes)}</td><td>${t.annotated == null ? '–' : t.episodes ? Math.round(100 * t.annotated / t.episodes) + '%' : '–'}</td><td>${t.hours == null ? '–' : t.hours.toFixed(1)}</td><td>${avg(t) == null ? '–' : avg(t).toFixed(2)}</td><td>${t.operators ?? '–'}</td><td>${t.first ? `${fmtDay(t.first)} – ${fmtDay(t.last)}` : '–'}</td></tr>`).join('')}</tbody></table>`;
+    box.innerHTML = `<table><thead><tr><th></th>${th('name', 'task')}${th('cat', 'category')}${th('episodes', 'episodes')}${th('annotated', 'annotated')}${th('hours', 'hours')}${th('avg', 'min/ep')}${th('operators', 'users')}<th>recorded</th></tr></thead><tbody>${rows.map(t =>
+      `<tr data-task="${esc(t.name)}"><td class="thumb"><img alt=""></td><td>${esc(label(t.name))}</td><td class="cat">${esc(t.cat ?? '–')}</td><td data-count="${esc(t.name)}">${fmt(t.episodes)}</td><td>${t.annotated == null ? '–' : t.episodes ? Math.round(100 * t.annotated / t.episodes) + '%' : '–'}</td><td>${t.hours == null ? '–' : t.hours.toFixed(1)}</td><td>${avg(t) == null ? '–' : avg(t).toFixed(2)}</td><td>${t.operators ?? '–'}</td><td>${t.first ? `${fmtDay(t.first)} – ${fmtDay(t.last)}` : '–'}</td></tr>`).join('')}</tbody></table>`;
     box.querySelectorAll('th[data-sort]').forEach(h => h.onclick = () => setSort(h.dataset.sort, data));
     box.querySelectorAll('tr[data-task]').forEach(tr => { tr.onclick = () => { location.hash = `#/${data.split}/${tr.dataset.task}`; }; lazyThumb(tr.querySelector('.thumb'), () => firstEpisode(data.split, tr.dataset.task)); });
   } else {
     const maxHours = Math.max(...rows.map(t => t.hours || 0), 1);
-    box.innerHTML = rows.map((t, i) => `<a class="card" href="#/${esc(data.split)}/${esc(t.name)}"><div class="cover"><img alt=""><span class="rank">${i + 1}</span><h3>${esc(label(t.name))}</h3></div><div class="info"><p><b data-count="${esc(t.name)}">${fmt(t.episodes)}</b> ep${t.hours == null ? '' : ` · <b>${t.hours.toFixed(1)}</b> h`}${avg(t) == null ? '' : ` · ${avg(t).toFixed(1)} min/ep`}${t.annotated == null || !t.episodes ? '' : ` · ${Math.round(100 * t.annotated / t.episodes)}% ann`}${t.operators ? ` · ${t.operators} users` : ''}${t.first ? `<br><small>${fmtDay(t.first)} – ${fmtDay(t.last)}</small>` : ''}</p>${t.hours == null ? '' : `<i class="bar" style="--w:${(100 * t.hours / maxHours).toFixed(1)}%"></i>`}</div></a>`).join('');
+    box.innerHTML = rows.map((t, i) => `<a class="card" href="#/${esc(data.split)}/${esc(t.name)}"><div class="cover"><img alt=""><span class="rank">${i + 1}</span><h3>${esc(label(t.name))}</h3></div><div class="info">${t.cat ? `<span class="tag">${esc(t.cat)}</span>` : ''}<p><b data-count="${esc(t.name)}">${fmt(t.episodes)}</b> ep${t.hours == null ? '' : ` · <b>${t.hours.toFixed(1)}</b> h`}${avg(t) == null ? '' : ` · ${avg(t).toFixed(1)} min/ep`}${t.annotated == null || !t.episodes ? '' : ` · ${Math.round(100 * t.annotated / t.episodes)}% ann`}${t.operators ? ` · ${t.operators} users` : ''}${t.first ? `<br><small>${fmtDay(t.first)} – ${fmtDay(t.last)}</small>` : ''}</p>${t.hours == null ? '' : `<i class="bar" style="--w:${(100 * t.hours / maxHours).toFixed(1)}%"></i>`}</div></a>`).join('');
     box.querySelectorAll('.card').forEach((a, i) => lazyThumb(a.querySelector('.cover'), () => firstEpisode(data.split, rows[i].name)));
   }
   msg(rows.length ? '' : '—');
@@ -804,7 +831,7 @@ async function route() {
     $('view-toggle').classList.toggle('hidden', users);
     if (users) {
       episodeView = null;
-      for (const id of ['tasks', 'stats', 'task', 'sort']) $(id).classList.add('hidden');
+      for (const id of ['tasks', 'stats', 'cats', 'task', 'sort']) $(id).classList.add('hidden');
       await (task ? renderUser(split, task) : renderUsers(split));
       if (task) scrollTo(0, 0);
       return;
@@ -814,6 +841,7 @@ async function route() {
     renderStats(data);
     $('tasks').classList.toggle('hidden', !!task);
     $('stats').classList.toggle('hidden', !!task);
+    if (task) $('cats').classList.add('hidden');
     $('task').classList.toggle('hidden', !task);
     $('sort').classList.toggle('hidden', !!task || state.view === 'table');
     const qp = new URLSearchParams(query || '');

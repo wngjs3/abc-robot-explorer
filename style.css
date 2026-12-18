@@ -242,3 +242,13 @@ main { padding: 16px; max-width: 1600px; margin: 0 auto; }
 #u-day .tbl { border: 0; }
 .sw { display: inline-block; width: 10px; height: 10px; border-radius: 3px; vertical-align: middle; }
 #u-day .tbl .grow { min-width: 160px; }
+
+#cats { display: flex; gap: 8px; flex-wrap: wrap; margin: -6px 0 18px; }
+#cats button { display: flex; flex-direction: column; align-items: flex-start; gap: 1px; padding: 7px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); color: var(--text); cursor: pointer; font: inherit; text-align: left; }
+#cats button b { font-size: 13px; font-weight: 600; }
+#cats button span { color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; }
+#cats button:hover { border-color: var(--accent); }
+#cats button.on { background: var(--accent); border-color: var(--accent); }
+#cats button.on b, #cats button.on span { color: #fff; }
+.info .tag { display: inline-block; margin-bottom: 4px; padding: 1px 8px; border-radius: 999px; background: var(--skeleton); color: var(--muted); font-size: 11px; }
+#tasks.table td.cat { text-align: left; color: var(--muted); font-size: 12px; }
